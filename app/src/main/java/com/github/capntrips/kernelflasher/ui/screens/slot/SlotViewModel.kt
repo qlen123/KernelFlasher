@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
 import com.github.capntrips.kernelflasher.R
+import com.github.capntrips.kernelflasher.common.BackupStore
 import com.github.capntrips.kernelflasher.common.PartitionUtil
 import com.github.capntrips.kernelflasher.common.extensions.ByteArray.toHex
 import com.github.capntrips.kernelflasher.common.extensions.ExtendedFile.inputStream
@@ -28,7 +29,6 @@ import com.topjohnwu.superuser.nio.FileSystemManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import java.io.File
 import java.security.DigestOutputStream
 import java.security.MessageDigest
@@ -45,7 +45,7 @@ class SlotViewModel(
   val slotSuffix: String,
   private val boot: File,
   private val initBoot: File?,
-  private val _backups: MutableMap<String, Backup>
+  private val backupStore: BackupStore
 ) : ViewModel() {
   companion object {
     const val TAG: String = "KernelFlasher/SlotState"
@@ -147,12 +147,13 @@ class SlotViewModel(
       } catch (e: Exception) {
         withContext(Dispatchers.Main) {
           Log.e(TAG, e.message, e)
-          navController.navigate("error/${e.message}") {
+          navController.navigate("error/${Uri.encode(e.message)}") {
             popUpTo("main")
           }
         }
+      } finally {
+        _isRefreshing.value = false
       }
-      _isRefreshing.value = false
     }
   }
 
@@ -352,85 +353,46 @@ class SlotViewModel(
     return null
   }
 
-  private fun createBackupDir(context: Context, now: String): ExtendedFile {
-    @SuppressLint("SdCardPath")
-    val externalDir = fileSystemManager.getFile("/sdcard/KernelFlasher")
-    if (!externalDir.exists()) {
-      if (!externalDir.mkdir()) {
-        log(context, "Failed to create KernelFlasher dir on /sdcard", shouldThrow = true)
-      }
-    }
-    val backupsDir = externalDir.getChildFile("backups")
-    if (!backupsDir.exists()) {
-      if (!backupsDir.mkdir()) {
-        log(context, "Failed to create backups dir", shouldThrow = true)
-      }
-    }
-    val backupDir = backupsDir.getChildFile(now)
-    if (backupDir.exists()) {
-      log(context, "Backup $now already exists", shouldThrow = true)
-    } else {
-      if (!backupDir.mkdir()) {
-        log(context, "Failed to create backup dir", shouldThrow = true)
-      }
-    }
-    return backupDir
-  }
-
   fun backup(context: Context) {
     launch {
       _clearFlash()
-      val currentKernelVersion = if (kernelVersion != null) {
-        kernelVersion
-      } else if (isActive) {
-        System.getProperty("os.version")!!
+      val version = kernelVersion ?: if (isActive) {
+        System.getProperty("os.version")
       } else {
         _getKernel(context)
-        kernelVersion
+        checkNotNull(kernelVersion) { "Kernel version is missing" }
       }
-      val now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd--HH-mm"))
-      val backupDir = createBackupDir(context, now)
-      addMessage("Saving backup $now")
-      val hashes = backupPartitions(context, backupDir)
-      if (hashes == null) {
-        log(context, "No partitions saved", shouldThrow = true)
+      val backup = backupStore.create { directory ->
+        addMessage("Saving backup ${directory.name}")
+        val hashes = checkNotNull(backupPartitions(context, directory)) { "No partitions saved" }
+        Backup(directory.name, "raw", version, sha1, hashes = hashes, hashAlgorithm = hashAlgorithm)
       }
-      val jsonFile = backupDir.getChildFile("backup.json")
-      val backup = Backup(now, "raw", currentKernelVersion!!, sha1, null, hashes, hashAlgorithm)
-      val indentedJson = Json { prettyPrint = true }
-      jsonFile.outputStream()
-        .use { it.write(indentedJson.encodeToString(backup).toByteArray(Charsets.UTF_8)) }
-      _backups[now] = backup
-      addMessage("Backup $now saved")
+      addMessage("Backup ${backup.name} saved")
       _wasFlashSuccess.value = true
     }
   }
 
   fun backupZip(context: Context, callback: () -> Unit) {
+    val uri = flashUri
+    val filename = flashFilename
     launch {
-      val source = context.contentResolver.openInputStream(flashUri!!)
-      if (source != null) {
-        _getKernel(context)
-        val now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd--HH-mm"))
-        val backupDir = createBackupDir(context, now)
-        val jsonFile = backupDir.getChildFile("backup.json")
-        val backup = Backup(now, "ak3", kernelVersion!!, null, flashFilename)
-        val indentedJson = Json { prettyPrint = true }
-        jsonFile.outputStream()
-          .use { it.write(indentedJson.encodeToString(backup).toByteArray(Charsets.UTF_8)) }
-        val destination = backupDir.getChildFile(flashFilename!!)
-        source.use { inputStream ->
-          destination.outputStream().use { outputStream ->
-            inputStream.copyTo(outputStream)
+      checkNotNull(uri) { "AK3 zip is missing" }
+      checkNotNull(filename) { "AK3 filename is missing" }
+      check(filename == File(filename).name && filename !in setOf("backup.json", "backup.json.tmp")) {
+        "Invalid AK3 filename"
+      }
+      _getKernel(context)
+      val version = checkNotNull(kernelVersion)
+      backupStore.create { directory ->
+        val source = checkNotNull(context.contentResolver.openInputStream(uri)) { "AK3 zip is missing" }
+        source.use { input ->
+          directory.getChildFile(filename).outputStream().use { output ->
+            input.copyTo(output)
           }
         }
-        _backups[now] = backup
-        withContext(Dispatchers.Main) {
-          callback.invoke()
-        }
-      } else {
-        log(context, "AK3 zip is missing", shouldThrow = true)
+        Backup(directory.name, "ak3", version, filename = filename)
       }
+      withContext(Dispatchers.Main) { callback() }
     }
   }
 
@@ -468,15 +430,8 @@ class SlotViewModel(
   private fun _copyFile(context: Context, currentBackup: String, filename: String) {
     flashUri = null
     flashFilename = filename
-    @SuppressLint("SdCardPath")
-    val externalDir = File("/sdcard/KernelFlasher")
-    val backupsDir = fileSystemManager.getFile("$externalDir/backups")
-    val backupDir = backupsDir.getChildFile(currentBackup)
-    if (!backupDir.exists()) {
-      log(context, "Backup $currentBackup does not exists", shouldThrow = true)
-    }
-    val source = backupDir.getChildFile(flashFilename!!)
-    val zip = File(context.filesDir, flashFilename!!)
+    val source = backupStore.directory(currentBackup).getChildFile(filename)
+    val zip = File(context.filesDir, filename)
     source.newInputStream().use { inputStream ->
       zip.outputStream().use { outputStream ->
         inputStream.copyTo(outputStream)
