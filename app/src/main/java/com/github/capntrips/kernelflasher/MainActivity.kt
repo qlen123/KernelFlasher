@@ -36,6 +36,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.github.capntrips.kernelflasher.ui.screens.RefreshableScreen
 import com.github.capntrips.kernelflasher.ui.screens.backups.BackupsContent
+import com.github.capntrips.kernelflasher.ui.screens.backups.RestoreContent
+import com.github.capntrips.kernelflasher.ui.screens.backups.RestoreOutput
 import com.github.capntrips.kernelflasher.ui.screens.backups.SlotBackupsContent
 import com.github.capntrips.kernelflasher.ui.screens.error.ErrorScreen
 import com.github.capntrips.kernelflasher.ui.screens.main.MainContent
@@ -230,26 +232,10 @@ class MainActivity : ComponentActivity() {
             { backStackEntry ->
               val slotSuffix = backStackEntry.arguments?.getString("slotSuffix") ?: ""
               val slotViewModel = if (slotSuffix == "_b") slotViewModelB else slotViewModelA
-              if (backStackEntry.arguments?.getString("backupId") != null) {
-                backupsViewModel.currentBackup = backStackEntry.arguments?.getString("backupId")
-              } else {
-                backupsViewModel.clearCurrent()
-              }
+              val backupId = backStackEntry.arguments?.getString("backupId")
               RefreshableScreen(mainViewModel, navController) {
-                SlotBackupsContent(slotViewModel!!, backupsViewModel, slotSuffix, navController)
+                SlotBackupsContent(slotViewModel!!, backupsViewModel, backupId, navController)
               }
-            }
-          val slotBackupFlashContent: @Composable AnimatedVisibilityScope.(NavBackStackEntry) -> Unit =
-            { backStackEntry ->
-              val slotSuffix = backStackEntry.arguments?.getString("slotSuffix") ?: ""
-              val slotViewModel = if (slotSuffix == "_b") slotViewModelB else slotViewModelA
-              backupsViewModel.currentBackup = backStackEntry.arguments?.getString("backupId")
-              if (backupsViewModel.backups.containsKey(backupsViewModel.currentBackup)) {
-                RefreshableScreen(mainViewModel, navController) {
-                  SlotFlashContent(slotViewModel!!, slotSuffix, navController)
-                }
-              }
-
             }
           NavHost(navController = navController, startDestination = "main",
             enterTransition = {
@@ -263,54 +249,37 @@ class MainActivity : ComponentActivity() {
                 MainContent(mainViewModel, navController)
               }
             }
-            if (mainViewModel.isAb) {
-              composable("slot{slotSuffix}", content = slotContent)
-              composable("slot{slotSuffix}/flash", content = slotFlashContent)
-              composable("slot{slotSuffix}/flash/ak3", content = slotFlashContent)
-              composable("slot{slotSuffix}/flash/image", content = slotFlashContent)
-              composable("slot{slotSuffix}/flash/image/flash", content = slotFlashContent)
-              composable("slot{slotSuffix}/backup", content = slotFlashContent)
-              composable("slot{slotSuffix}/backup/backup", content = slotFlashContent)
-              composable("slot{slotSuffix}/backups", content = slotBackupsContent)
-              composable("slot{slotSuffix}/backups/{backupId}", content = slotBackupsContent)
-              composable(
-                "slot{slotSuffix}/backups/{backupId}/restore",
-                content = slotBackupsContent
-              )
-              composable(
-                "slot{slotSuffix}/backups/{backupId}/restore/restore",
-                content = slotBackupsContent
-              )
-              composable(
-                "slot{slotSuffix}/backups/{backupId}/flash/ak3",
-                content = slotBackupFlashContent
-              )
-            } else {
-              composable("slot", content = slotContent)
-              composable("slot/flash", content = slotFlashContent)
-              composable("slot/flash/ak3", content = slotFlashContent)
-              composable("slot/flash/image", content = slotFlashContent)
-              composable("slot/flash/image/flash", content = slotFlashContent)
-              composable("slot/backup", content = slotFlashContent)
-              composable("slot/backup/backup", content = slotFlashContent)
-              composable("slot/backups", content = slotBackupsContent)
-              composable("slot/backups/{backupId}", content = slotBackupsContent)
-              composable("slot/backups/{backupId}/restore", content = slotBackupsContent)
-              composable("slot/backups/{backupId}/restore/restore", content = slotBackupsContent)
-              composable("slot/backups/{backupId}/flash/ak3", content = slotBackupFlashContent)
+            val slot = if (mainViewModel.isAb) "slot{slotSuffix}" else "slot"
+            composable(slot, content = slotContent)
+            composable("$slot/flash", content = slotFlashContent)
+            composable("$slot/flash/ak3", content = slotFlashContent)
+            composable("$slot/flash/image", content = slotFlashContent)
+            composable("$slot/flash/image/flash", content = slotFlashContent)
+            composable("$slot/backup", content = slotFlashContent)
+            composable("$slot/backup/backup", content = slotFlashContent)
+            composable("$slot/backups", content = slotBackupsContent)
+            composable("$slot/backups/{backupId}", content = slotBackupsContent)
+            composable("$slot/backups/{backupId}/flash/ak3", content = slotFlashContent)
+            composable("$slot/backups/{backupId}/restore") { entry ->
+              val suffix = entry.arguments?.getString("slotSuffix").orEmpty()
+              val backupId = requireNotNull(entry.arguments?.getString("backupId"))
+              RefreshableScreen(mainViewModel, navController) {
+                RestoreContent(backupsViewModel, suffix, backupId, navController)
+              }
+            }
+            composable("$slot/backups/{backupId}/restore/restore") {
+              RefreshableScreen(mainViewModel, navController) {
+                RestoreOutput(backupsViewModel, navController)
+              }
             }
             composable("backups") {
-              backupsViewModel.clearCurrent()
               RefreshableScreen(mainViewModel, navController) {
                 BackupsContent(backupsViewModel, navController)
               }
             }
-            composable("backups/{backupId}") { backStackEntry ->
-              backupsViewModel.currentBackup = backStackEntry.arguments?.getString("backupId")
-              if (backupsViewModel.backups.containsKey(backupsViewModel.currentBackup)) {
-                RefreshableScreen(mainViewModel, navController) {
-                  BackupsContent(backupsViewModel, navController)
-                }
+            composable("backups/{backupId}") { entry ->
+              RefreshableScreen(mainViewModel, navController) {
+                BackupsContent(backupsViewModel, navController, entry.arguments?.getString("backupId"))
               }
             }
             composable("updates") {

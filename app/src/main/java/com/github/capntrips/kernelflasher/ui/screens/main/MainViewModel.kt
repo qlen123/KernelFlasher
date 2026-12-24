@@ -9,8 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
+import com.github.capntrips.kernelflasher.common.BackupStore
 import com.github.capntrips.kernelflasher.common.PartitionUtil
-import com.github.capntrips.kernelflasher.common.types.backups.Backup
 import com.github.capntrips.kernelflasher.ui.screens.backups.BackupsViewModel
 import com.github.capntrips.kernelflasher.ui.screens.reboot.RebootViewModel
 import com.github.capntrips.kernelflasher.ui.screens.slot.SlotViewModel
@@ -57,7 +57,6 @@ class MainViewModel(
 
   private val _isRefreshing: MutableState<Boolean> = mutableStateOf(true)
   private var _error: String? = null
-  private var _backups: MutableMap<String, Backup> = mutableMapOf()
 
   val isRefreshing: Boolean
     get() = _isRefreshing.value
@@ -88,7 +87,9 @@ class MainViewModel(
     kernelVersion = Shell.cmd("echo $(uname -r) $(uname -v)").exec().out[0]
     susfsVersion = getSusStatus()
     slotSuffix = Shell.cmd("getprop ro.boot.slot_suffix").exec().out[0]
-    backups = BackupsViewModel(fileSystemManager, navController, _isRefreshing, _backups)
+    @SuppressLint("SdCardPath")
+    val backupStore = BackupStore(fileSystemManager.getFile("/sdcard/KernelFlasher/backups"))
+    backups = BackupsViewModel(backupStore, navController, _isRefreshing)
     updates = UpdatesViewModel(context, fileSystemManager, navController, _isRefreshing)
     reboot = RebootViewModel(context, fileSystemManager, navController, _isRefreshing)
     // https://cs.android.com/android/platform/superproject/+/android-14.0.0_r18:bootable/recovery/recovery.cpp;l=320
@@ -107,7 +108,7 @@ class MainViewModel(
         "_a",
         bootA,
         initBootA,
-        _backups
+        backupStore
       )
       if (slotA.hasError && slotSuffix == "_a") {
         _error = slotA.error
@@ -121,7 +122,7 @@ class MainViewModel(
         "_b",
         bootB,
         initBootB,
-        _backups
+        backupStore
       )
       if (slotB.hasError && slotSuffix == "_b") {
         _error = slotB.error
@@ -138,7 +139,7 @@ class MainViewModel(
         "",
         boot,
         initBoot,
-        _backups
+        backupStore
       )
       if (slotA.hasError) {
         _error = slotA.error
